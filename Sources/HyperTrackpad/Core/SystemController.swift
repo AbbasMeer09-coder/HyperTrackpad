@@ -25,7 +25,6 @@ enum SystemControllerError: LocalizedError {
     case accessibilityPermissionRequired
     case eventPostFailed
     case applicationLaunchFailed(String)
-    case screenshotLaunchFailed(String)
     case invalidActionTarget(String)
     case commandLaunchFailed(String)
 
@@ -43,8 +42,6 @@ enum SystemControllerError: LocalizedError {
             return "macOS did not accept the requested keyboard action."
         case .applicationLaunchFailed(let application):
             return "Could not open \(application)."
-        case .screenshotLaunchFailed(let reason):
-            return "Could not start the screenshot tool: \(reason)"
         case .invalidActionTarget(let action):
             return "A valid target is required for \(action)."
         case .commandLaunchFailed(let reason):
@@ -158,14 +155,7 @@ final class SystemController {
         case .mute:
             try toggleOutputMute()
         case .screenshot:
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            process.arguments = ["-i", "-c"]
-            do {
-                try process.run()
-            } catch {
-                throw SystemControllerError.screenshotLaunchFailed(error.localizedDescription)
-            }
+            triggerScreenshot()
         case .showDesktop:
             try postKeyPress(103)
         case .playPause:
@@ -229,6 +219,30 @@ final class SystemController {
             try executeAction(for: .calculator)
         case .spotlight:
             try executeAction(for: .spotlight)
+        }
+    }
+
+    func triggerScreenshot(completion: (() -> Void)? = nil) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            task.arguments = ["-i", "-c"]
+
+            do {
+                try task.run()
+                task.waitUntilExit()
+                DispatchQueue.main.async {
+                    if task.terminationStatus == 0 {
+                        NSSound(named: "Blow")?.play()
+                    }
+                    completion?()
+                }
+            } catch {
+                print("Failed to trigger screencapture: \(error)")
+                DispatchQueue.main.async {
+                    completion?()
+                }
+            }
         }
     }
 

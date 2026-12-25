@@ -8,10 +8,10 @@ final class ModifierKeyMonitor: ObservableObject {
     @Published private(set) var errorMessage: String?
 
     private var triggerKey = HapticFeedback.selectedTriggerKey
-    private var keyboardEventTap: CFMachPort?
     private var cursorEventTap: CFMachPort?
-    private var keyboardRunLoopSource: CFRunLoopSource?
     private var cursorRunLoopSource: CFRunLoopSource?
+    private var globalFlagsMonitor: Any?
+    private var localFlagsMonitor: Any?
     private var anchorPosition: CGPoint?
     private var ghostLockActive = false
     private var triggerKeyIsDown = false
@@ -39,12 +39,13 @@ final class ModifierKeyMonitor: ObservableObject {
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
         }
-        for source in [keyboardRunLoopSource, cursorRunLoopSource].compactMap({ $0 }) {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        removeFlagsChangedMonitors()
+        if let cursorRunLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), cursorRunLoopSource, .commonModes)
         }
-        for tap in [keyboardEventTap, cursorEventTap].compactMap({ $0 }) {
-            CGEvent.tapEnable(tap: tap, enable: false)
-            CFMachPortInvalidate(tap)
+        if let cursorEventTap {
+            CGEvent.tapEnable(tap: cursorEventTap, enable: false)
+            CFMachPortInvalidate(cursorEventTap)
         }
     }
 
@@ -66,28 +67,20 @@ final class ModifierKeyMonitor: ObservableObject {
         triggerKey = key
     }
 
+    func releaseCursor() {
+        restoreGeneration += 1
+        restoreRetry?.cancel()
+        restoreRetry = nil
+        cursorLockFailsafe?.cancel()
+        cursorLockFailsafe = nil
+        ghostLockActive = false
+        anchorPosition = nil
+        isAnchored = false
+        errorMessage = nil
+    }
+
     private func installEventTap() {
         let userInfo = Unmanaged.passUnretained(self).toOpaque()
-        let flagsChangedMask = CGEventMask(1) << CGEventType.flagsChanged.rawValue
-
-        guard let keyboardTap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .defaultTap,
-            eventsOfInterest: flagsChangedMask,
-            callback: modifierKeyEventTapCallback,
-            userInfo: userInfo
-        ) else {
-            errorMessage = "Enable Input Monitoring and Accessibility for HyperTrack in System Settings, then try again."
-            return
-        }
-
-        guard let keyboardSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, keyboardTap, 0) else {
-            CFMachPortInvalidate(keyboardTap)
-            errorMessage = "Could not create the modifier-key monitor run loop source."
-            return
-        }
-
         let pointerEventTypes: [CGEventType] = [
             .mouseMoved,
             .leftMouseDragged,
@@ -106,73 +99,82 @@ final class ModifierKeyMonitor: ObservableObject {
             callback: modifierKeyEventTapCallback,
             userInfo: userInfo
         ) else {
-            CFRunLoopSourceInvalidate(keyboardSource)
-            CFMachPortInvalidate(keyboardTap)
             errorMessage = "Enable Input Monitoring and Accessibility for HyperTrack in System Settings, then try again."
             return
         }
 
         guard let cursorSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, cursorTap, 0) else {
-            CFRunLoopSourceInvalidate(keyboardSource)
-            CFMachPortInvalidate(keyboardTap)
             CFMachPortInvalidate(cursorTap)
             errorMessage = "Could not create the cursor-monitor run loop source."
             return
         }
 
-        keyboardEventTap = keyboardTap
         cursorEventTap = cursorTap
-        keyboardRunLoopSource = keyboardSource
         cursorRunLoopSource = cursorSource
-        CFRunLoopAddSource(CFRunLoopGetMain(), keyboardSource, .commonModes)
         CFRunLoopAddSource(CFRunLoopGetMain(), cursorSource, .commonModes)
-        CGEvent.tapEnable(tap: keyboardTap, enable: true)
         CGEvent.tapEnable(tap: cursorTap, enable: true)
+
+        guard let globalMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: .flagsChanged,
+            handler: { [weak self] event in
+                self?.handleFlagsChanged(event: event)
+            }
+        ) else {
+            uninstallEventTap()
+            errorMessage = "Global modifier-key monitoring is unavailable. Enable Input Monitoring for HyperTrack in System Settings."
+            return
+        }
+        globalFlagsMonitor = globalMonitor
+
+        guard let localMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: .flagsChanged,
+            handler: { [weak self] event in
+                self?.handleFlagsChanged(event: event)
+                return event
+            }
+        ) else {
+            uninstallEventTap()
+            errorMessage = "Local modifier-key monitoring could not be started."
+            return
+        }
+        localFlagsMonitor = localMonitor
         isMonitoring = true
     }
 
     private func uninstallEventTap() {
         restoreCursor()
-        for source in [keyboardRunLoopSource, cursorRunLoopSource].compactMap({ $0 }) {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        removeFlagsChangedMonitors()
+        if let cursorRunLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), cursorRunLoopSource, .commonModes)
         }
-        for tap in [keyboardEventTap, cursorEventTap].compactMap({ $0 }) {
-            CGEvent.tapEnable(tap: tap, enable: false)
-            CFMachPortInvalidate(tap)
+        if let cursorEventTap {
+            CGEvent.tapEnable(tap: cursorEventTap, enable: false)
+            CFMachPortInvalidate(cursorEventTap)
         }
-        keyboardRunLoopSource = nil
         cursorRunLoopSource = nil
-        keyboardEventTap = nil
         cursorEventTap = nil
         isMonitoring = false
+    }
+
+    private func removeFlagsChangedMonitors() {
+        if let globalFlagsMonitor {
+            NSEvent.removeMonitor(globalFlagsMonitor)
+            self.globalFlagsMonitor = nil
+        }
+        if let localFlagsMonitor {
+            NSEvent.removeMonitor(localFlagsMonitor)
+            self.localFlagsMonitor = nil
+        }
     }
 
     fileprivate func handle(event type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             restoreCursor()
             triggerKeyIsDown = false
-            for tap in [keyboardEventTap, cursorEventTap].compactMap({ $0 }) {
-                CGEvent.tapEnable(tap: tap, enable: true)
+            if let cursorEventTap {
+                CGEvent.tapEnable(tap: cursorEventTap, enable: true)
             }
             return Unmanaged.passUnretained(event)
-        }
-
-        if type == .flagsChanged,
-           event.getIntegerValueField(.keyboardEventKeycode) == triggerKey.keyCode {
-            let pressed = triggerKey.isPressed(afterFlagsChanged: event)
-            if pressed != triggerKeyIsDown {
-                triggerKeyIsDown = pressed
-                if pressed && !ghostLockActive {
-                    restoreGeneration += 1
-                    restoreRetry?.cancel()
-                    anchorPosition = event.location
-                    ghostLockActive = true
-                    scheduleCursorUnlockFailsafe()
-                    DispatchQueue.main.async { self.isAnchored = true }
-                } else if !pressed && ghostLockActive {
-                    restoreCursor()
-                }
-            }
         }
 
         if ghostLockActive,
@@ -182,6 +184,28 @@ final class ModifierKeyMonitor: ObservableObject {
         }
 
         return Unmanaged.passUnretained(event)
+    }
+
+    private func handleFlagsChanged(event: NSEvent) {
+        guard Int64(event.keyCode) == triggerKey.keyCode,
+              let cgEvent = event.cgEvent else {
+            return
+        }
+
+        let pressed = triggerKey.isPressed(afterFlagsChanged: cgEvent)
+        if pressed != triggerKeyIsDown {
+            triggerKeyIsDown = pressed
+            if pressed && !ghostLockActive {
+                restoreGeneration += 1
+                restoreRetry?.cancel()
+                anchorPosition = cgEvent.location
+                ghostLockActive = true
+                scheduleCursorUnlockFailsafe()
+                DispatchQueue.main.async { self.isAnchored = true }
+            } else if !pressed && ghostLockActive {
+                restoreCursor()
+            }
+        }
     }
 
     private func restoreCursor(retryCount: Int = 0, generation: Int? = nil) {

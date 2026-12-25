@@ -23,6 +23,7 @@ private enum DashboardTab: String, CaseIterable, Identifiable {
 }
 
 struct UserManualView: View {
+    @ObservedObject var appDelegate: AppDelegate
     @ObservedObject var multitouchManager: MultitouchManager
     @ObservedObject var actionCoordinator: SystemActionCoordinator
     @ObservedObject var modifierKeyMonitor: ModifierKeyMonitor
@@ -31,6 +32,7 @@ struct UserManualView: View {
     @StateObject private var viewModel: DashboardViewModel
 
     init(
+        appDelegate: AppDelegate,
         multitouchManager: MultitouchManager,
         actionCoordinator: SystemActionCoordinator,
         modifierKeyMonitor: ModifierKeyMonitor,
@@ -38,6 +40,7 @@ struct UserManualView: View {
         customGestureStore: CustomGestureStore,
         showPermissionsInitially: Bool = false
     ) {
+        self.appDelegate = appDelegate
         self.multitouchManager = multitouchManager
         self.actionCoordinator = actionCoordinator
         self.modifierKeyMonitor = modifierKeyMonitor
@@ -49,7 +52,7 @@ struct UserManualView: View {
     }
 
     private var permissionsAvailable: Bool {
-        CGPreflightListenEventAccess() && AXIsProcessTrusted()
+        CGPreflightListenEventAccess() && appDelegate.isAccessibilityTrusted
     }
 
     var body: some View {

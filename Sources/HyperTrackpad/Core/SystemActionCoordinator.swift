@@ -21,6 +21,8 @@ final class SystemActionCoordinator: ObservableObject {
     private let manager: MultitouchManager
     private let gestureStore: CustomGestureStore
     private let systemController: SystemController
+    private let prepareForScreenshot: () -> Void
+    private let finishScreenshot: () -> Void
     private let recognizer = DollarOneRecognizer()
     private var subscriptions = Set<AnyCancellable>()
     private var adjustmentAnchorY: CGFloat?
@@ -36,12 +38,16 @@ final class SystemActionCoordinator: ObservableObject {
         manager: MultitouchManager,
         userPreferences: UserPreferences,
         gestureStore: CustomGestureStore,
-        systemController: SystemController = SystemController()
+        systemController: SystemController = SystemController(),
+        prepareForScreenshot: @escaping () -> Void = {},
+        finishScreenshot: @escaping () -> Void = {}
     ) {
         self.manager = manager
         self.userPreferences = userPreferences
         self.gestureStore = gestureStore
         self.systemController = systemController
+        self.prepareForScreenshot = prepareForScreenshot
+        self.finishScreenshot = finishScreenshot
         manager.setTopBarSlotCount(userPreferences.topBarSlots.count)
 
         userPreferences.$topBarSlots
@@ -294,6 +300,10 @@ final class SystemActionCoordinator: ObservableObject {
     }
 
     private func perform(_ action: QuickAction, message: String) {
+        if action == .screenshot {
+            triggerScreenshot(message: message)
+            return
+        }
         do {
             try systemController.executeAction(for: action)
             statusMessage = message
@@ -305,6 +315,10 @@ final class SystemActionCoordinator: ObservableObject {
     }
 
     private func execute(_ action: UserActionType, target: String?, message: String) {
+        if action == .screenshot {
+            triggerScreenshot(message: message)
+            return
+        }
         do {
             try systemController.executeAction(type: action, target: target)
             statusMessage = message
@@ -312,6 +326,18 @@ final class SystemActionCoordinator: ObservableObject {
         } catch {
             errorMessage = error.localizedDescription
             statusMessage = "Action failed."
+        }
+    }
+
+    private func triggerScreenshot(message: String) {
+        prepareForScreenshot()
+        statusMessage = message
+        errorMessage = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self else { return }
+            self.systemController.triggerScreenshot { [weak self] in
+                self?.finishScreenshot()
+            }
         }
     }
 }

@@ -31,6 +31,7 @@ struct HyperTrackpadApp: App {
 
         Window("System Permissions", id: "permissions") {
             UserManualView(
+                appDelegate: appDelegate,
                 multitouchManager: appDelegate.multitouchManager,
                 actionCoordinator: appDelegate.actionCoordinator,
                 modifierKeyMonitor: appDelegate.modifierKeyMonitor,
@@ -49,6 +50,7 @@ private struct ManualWindowRoot: View {
 
     var body: some View {
         UserManualView(
+            appDelegate: appDelegate,
             multitouchManager: appDelegate.multitouchManager,
             actionCoordinator: appDelegate.actionCoordinator,
             modifierKeyMonitor: appDelegate.modifierKeyMonitor,

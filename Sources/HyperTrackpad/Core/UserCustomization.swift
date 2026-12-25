@@ -120,17 +120,38 @@ final class CustomGestureStore: ObservableObject {
         persist(updated)
     }
 
+    @discardableResult
+    func addGesture(
+        name: String,
+        points: [CGPoint],
+        action: UserActionType,
+        targetAppPath: String? = nil
+    ) -> UserGesture? {
+        let gesture = UserGesture(
+            name: name,
+            templatePoints: points,
+            actionType: action.rawValue,
+            targetAppPath: targetAppPath
+        )
+        var updated = gestures
+        updated.append(gesture)
+        return persist(updated) ? gesture : nil
+    }
+
     func delete(_ gesture: UserGesture) {
         persist(gestures.filter { $0.id != gesture.id })
     }
 
-    private func persist(_ updated: [UserGesture]) {
+    @discardableResult
+    private func persist(_ updated: [UserGesture]) -> Bool {
         do {
             let data = try JSONEncoder().encode(updated)
             defaults.set(data, forKey: storageKey)
             gestures = updated
+            return true
         } catch {
             NSLog("Could not save gestures: %@", error.localizedDescription)
+            return false
         }
     }
 }

@@ -74,6 +74,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 printf 'APPL????' > "$APP_BUNDLE/Contents/PkgInfo"
+codesign --force --deep --sign - "dist/HyperTrack.app"
 
 mkdir -p "$DIST_DIR"
 STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/HyperTrack-release.XXXXXX")"

@@ -174,12 +174,14 @@ struct CustomizationView: View {
                     }
                     .labelsHidden()
                 }
-                GridRow {
-                    Text("Target").foregroundStyle(.secondary)
-                    HStack {
-                        TextField(targetPlaceholder(for: viewModel.gestureAction), text: $viewModel.gestureTarget)
-                        if viewModel.gestureAction == .launchApp {
-                            Button("Choose App…", action: chooseGestureApplication)
+                if requiresTarget(viewModel.gestureAction) {
+                    GridRow {
+                        Text("Target").foregroundStyle(.secondary)
+                        HStack {
+                            TextField(targetPlaceholder(for: viewModel.gestureAction), text: $viewModel.gestureTarget)
+                            if viewModel.gestureAction == .launchApp {
+                                Button("Choose App…", action: chooseGestureApplication)
+                            }
                         }
                     }
                 }
@@ -187,20 +189,29 @@ struct CustomizationView: View {
             HStack {
                 Button("Save Gesture", action: saveGesture)
                     .buttonStyle(.borderedProminent)
-                    .disabled(viewModel.recordedPoints.count < 2
-                        || viewModel.gestureName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        || (requiresTarget(viewModel.gestureAction) && viewModel.gestureTarget.isEmpty))
-                if requiresTarget(viewModel.gestureAction) {
+                    .disabled(viewModel.recordedPoints.count < 10)
+                if requiresTarget(viewModel.gestureAction)
+                    && viewModel.gestureTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text("A target is required for this action.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
+            if let saveMessage = viewModel.saveMessage {
+                Label(saveMessage, systemImage: viewModel.saveMessageIsSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(viewModel.saveMessageIsSuccess ? Color.green : Color.red)
+                    .transition(.opacity)
+            }
 
-            if !gestureStore.gestures.isEmpty {
-                Divider()
-                Text("Saved Gestures")
-                    .font(.headline)
+            Divider()
+            Text("Saved Gestures")
+                .font(.headline)
+            if gestureStore.gestures.isEmpty {
+                Text("No custom gestures saved yet.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
                 ForEach(gestureStore.gestures) { gesture in
                     HStack(spacing: 10) {
                         Image(systemName: gesture.userAction?.defaultIcon ?? "scribble.variable")
@@ -256,22 +267,46 @@ struct CustomizationView: View {
     }
 
     private func saveGesture() {
-        let gesture = UserGesture(
-            name: viewModel.gestureName.trimmingCharacters(in: .whitespacesAndNewlines),
-            templatePoints: viewModel.recordedPoints,
-            actionType: viewModel.gestureAction.rawValue,
-            targetAppPath: viewModel.gestureTarget.isEmpty ? nil : viewModel.gestureTarget
-        )
-        gestureStore.save(gesture)
+        guard viewModel.recordedPoints.count >= 10 else { return }
+        let target = viewModel.gestureTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+        if requiresTarget(viewModel.gestureAction), target.isEmpty {
+            showSaveMessage("Choose a target before saving.", success: false)
+            return
+        }
+        let trimmedName = viewModel.gestureName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = trimmedName.isEmpty ? "Custom \(viewModel.gestureAction.title)" : trimmedName
+        guard gestureStore.addGesture(
+            name: finalName,
+            points: viewModel.recordedPoints,
+            action: viewModel.gestureAction,
+            targetAppPath: requiresTarget(viewModel.gestureAction) ? target : nil
+        ) != nil else {
+            showSaveMessage("Could not save the gesture.", success: false)
+            return
+        }
+        showSaveMessage("Saved successfully! 🎉", success: true)
         viewModel.gestureName = ""
+        viewModel.gestureTarget = ""
         viewModel.recordedPoints.removeAll()
         viewModel.isRecording = false
+    }
+
+    private func showSaveMessage(_ message: String, success: Bool) {
+        viewModel.saveMessageGeneration += 1
+        let generation = viewModel.saveMessageGeneration
+        viewModel.saveMessage = message
+        viewModel.saveMessageIsSuccess = success
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            guard viewModel.saveMessageGeneration == generation else { return }
+            viewModel.saveMessage = nil
+        }
     }
 
     private func chooseApplication() {
         guard let slot = selectedSlot else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
@@ -284,6 +319,7 @@ struct CustomizationView: View {
     private func chooseGestureApplication() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
@@ -303,4 +339,7 @@ private final class CustomizationViewModel: ObservableObject {
     @Published var gestureTarget = ""
     @Published var recordedPoints: [CGPoint] = []
     @Published var isRecording = false
+    @Published var saveMessage: String?
+    @Published var saveMessageIsSuccess = false
+    @Published var saveMessageGeneration = 0
 }
