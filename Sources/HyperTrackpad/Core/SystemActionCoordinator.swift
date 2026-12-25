@@ -335,8 +335,13 @@ final class SystemActionCoordinator: ObservableObject {
         errorMessage = nil
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self else { return }
-            self.systemController.triggerScreenshot { [weak self] in
-                self?.finishScreenshot()
+            self.systemController.triggerScreenshot { [weak self] result in
+                guard let self else { return }
+                self.finishScreenshot()
+                if case .failure(let error) = result {
+                    self.errorMessage = error.localizedDescription
+                    self.statusMessage = "Action failed."
+                }
             }
         }
     }

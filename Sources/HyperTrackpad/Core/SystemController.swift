@@ -24,6 +24,7 @@ enum SystemControllerError: LocalizedError {
     case brightnessOperation(OSStatus)
     case accessibilityPermissionRequired
     case eventPostFailed
+    case screenshotCompletionMonitorFailed
     case applicationLaunchFailed(String)
     case invalidActionTarget(String)
     case commandLaunchFailed(String)
@@ -40,6 +41,8 @@ enum SystemControllerError: LocalizedError {
             return "Enable Accessibility for HyperTrack in System Settings to send system keyboard actions."
         case .eventPostFailed:
             return "macOS did not accept the requested keyboard action."
+        case .screenshotCompletionMonitorFailed:
+            return "Could not monitor the native screenshot selection."
         case .applicationLaunchFailed(let application):
             return "Could not open \(application)."
         case .invalidActionTarget(let action):
@@ -222,27 +225,53 @@ final class SystemController {
         }
     }
 
-    func triggerScreenshot(completion: (() -> Void)? = nil) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let task = Process()
-            task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            task.arguments = ["-i", "-c"]
+    func triggerScreenshot(completion: ((Result<Void, SystemControllerError>) -> Void)? = nil) {
+        DispatchQueue.main.async {
+            guard AXIsProcessTrusted() else {
+                completion?(.failure(.accessibilityPermissionRequired))
+                return
+            }
 
-            do {
-                try task.run()
-                task.waitUntilExit()
+            var completionMonitor: Any?
+            var isFinishing = false
+            completionMonitor = NSEvent.addGlobalMonitorForEvents(
+                matching: [.leftMouseUp, .rightMouseUp, .otherMouseUp, .keyDown]
+            ) { event in
+                let selectionFinished = event.type != .keyDown || event.keyCode == 53
+                guard selectionFinished else { return }
+
                 DispatchQueue.main.async {
-                    if task.terminationStatus == 0 {
-                        NSSound(named: "Blow")?.play()
+                    guard !isFinishing else { return }
+                    isFinishing = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                        if let completionMonitor {
+                            NSEvent.removeMonitor(completionMonitor)
+                        }
+                        completion?(.success(()))
                     }
-                    completion?()
-                }
-            } catch {
-                print("Failed to trigger screencapture: \(error)")
-                DispatchQueue.main.async {
-                    completion?()
                 }
             }
+
+            guard completionMonitor != nil else {
+                completion?(.failure(.screenshotCompletionMonitorFailed))
+                return
+            }
+
+            guard let source = CGEventSource(stateID: .hidSystemState),
+                  let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 21, keyDown: true),
+                  let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 21, keyDown: false) else {
+                if let completionMonitor {
+                    NSEvent.removeMonitor(completionMonitor)
+                }
+                completion?(.failure(.eventPostFailed))
+                return
+            }
+
+            let flags: CGEventFlags = [.maskCommand, .maskShift]
+            keyDown.flags = flags
+            keyUp.flags = flags
+            keyDown.post(tap: .cghidEventTap)
+            keyUp.post(tap: .cghidEventTap)
         }
     }
 
